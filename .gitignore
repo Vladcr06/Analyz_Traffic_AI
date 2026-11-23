@@ -1,0 +1,27 @@
+# Данные и результаты: датасеты и выгрузки в репозитории не хранятся
+*.pcap
+*.pcapng
+*.csv
+
+# Артефакты модели (model.pkl ~238 МБ — в обычный git не влезает)
+# Если модель пойдёт через Git LFS: git lfs track "data/*.pkl" и удалить строку ниже
+data/*.pkl
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Тесты и инструменты
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.prof
+
+# IDE
+.idea/
+.vscode/
