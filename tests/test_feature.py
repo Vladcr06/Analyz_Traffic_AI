@@ -10,8 +10,9 @@ def tcp_packet(src, sport, dst, dport, ts, payload=b"", flags="A"):
     pkt = IP(src=src, dst=dst) / TCP(sport=sport, dport=dport, flags=flags)
     if payload:
         pkt = pkt / Raw(payload)
-    pkt.time = ts
-    return pkt
+    built = IP(bytes(pkt))
+    built.time = ts
+    return built
 
 
 KEY = ("10.0.0.1", 1234, "10.0.0.2", 80, "TCP")
@@ -39,8 +40,8 @@ def test_flow_features_simple_tcp_flow():
     assert f["Flow Duration"] == 1_000_000
     assert f["Flow Bytes/s"] == pytest.approx(15.0)
     assert f["Flow Packets/s"] == pytest.approx(3.0)
-    assert f["Packet Length Min"] == 0
-    assert f["Packet Length Max"] == 10
+    assert f["Min Packet Length"] == 0
+    assert f["Max Packet Length"] == 10
     assert f["Packet Length Variance"] == pytest.approx(50 / 3)
     assert f["SYN Flag Count"] == 1
     assert f["ACK Flag Count"] == 2
@@ -59,5 +60,5 @@ def test_flow_features_simple_tcp_flow():
 def test_flow_features_single_syn_does_not_crash():
     f = flow_features(KEY, [tcp_packet(*KEY[:2], *KEY[2:4], 0.0, flags="S")])
     assert f["Fwd Packet Length Max"] == 0
-    assert f["Packet Length Max"] == 0
+    assert f["Max Packet Length"] == 0
     assert f["Flow Bytes/s"] == 0
