@@ -1,6 +1,6 @@
 # AI Traffic
 
-Детектор сетевых вторжений (NIDS): разбирает pcap-файлы или слушает сетевой интерфейс, склеивает пакеты в сессии, считает 78 признаков потока в схеме CICFlowMeter и классифицирует поток обученной ML-моделью.
+Детектор сетевых вторжений (NIDS): разбирает pcap-файлы или слушает сетевой интерфейс, склеивает пакеты в сессии, считает 78 признаков потока в схеме CICFlowMeter и классифицирует поток обученной ML-моделью. Текущая модель использует 76 из этих признаков.
 
 ## Как это работает
 
@@ -25,6 +25,8 @@ pcap / сетевой интерфейс
 
 Сессия закрывается по простою (`SESSION_IDLE_TIMEOUT`), по длительности (`MAX_SESSION_TIMEOUT`) или по числу пакетов (`MAX_SESSION_PACKETS`).
 
+`features.py` рассчитывает 78 признаков, а `Detector.prepare` оставляет 76 колонок в порядке `model.feature_names_in_`. Признаки `Flow Bytes/s` и `Flow Packets/s` сейчас рассчитываются, но в модель не входят.
+
 ## Требования
 
 - Python **3.12+**
@@ -39,6 +41,12 @@ cd AI_Traffic
 poetry install
 ```
 
+`poetry install` ставит и dev-группу с `pytest` и `pytest-cov`. Если нужны только runtime-зависимости:
+
+```bash
+poetry install --without dev
+```
+
 ## Артефакты модели
 
 В репозитории модели **нет** (файлы слишком большие для git). Положите их в `data/`:
@@ -51,7 +59,7 @@ poetry install
 
 Скачать модель можно из раздела **Releases** этого репозитория (или получить у автора). Пути можно переопределить флагами `--model`, `--encoder`, `--medians` — по умолчанию они берутся из `src/ai_traffic/config.py`.
 
-Модель должна быть обучена на тех же признаках CICFlowMeter (например, на датасете CICIDS2017); иначе `Detector` упадёт на несовпадении `feature_names_in_`.
+Модель должна быть обучена на тех же признаках CICFlowMeter (например, на датасете CICIDS2017). Если набор или имена признаков не совпадают, `Detector` не упадёт: недостающие колонки будут добавлены как NaN и заполнены медианой (или нулём), из-за чего качество предсказаний может тихо снизиться. Поэтому набор признаков должен совпадать с `feature_names_in_` модели.
 
 ## Использование
 
@@ -75,9 +83,9 @@ poetry run python -m ai_traffic offline data/capture.pcap \
   --model /path/to/model.pkl --encoder /path/to/encoder.pkl --medians /path/to/medians.pkl
 ```
 
-> Без `--out` печатается только краткий предпросмотр (первые 6 потоков) — для полного разбора указывайте `--out`.
+> Без `--out` печатается только краткий предпросмотр (до 7 потоков) — для полного разбора указывайте `--out`.
 
-Формат CSV: колонки-идентификаторы (`Flow ID`, `Src IP`, `Src Port`, `Dst IP`, `Dst Port`, `Protocol`, `Timestamp`), затем все признаки модели и `Label` — предсказанный класс. Каталог создаётся автоматически.
+Формат CSV: 84 колонки — 7 идентификаторов (`Flow ID`, `Src IP`, `Src Port`, `Dst IP`, `Dst Port`, `Protocol`, `Timestamp`), 76 признаков модели и `Label` с предсказанным классом. Каталог создаётся автоматически.
 
 ### Live-детект с интерфейса
 
@@ -114,21 +122,58 @@ poetry run python -m ai_traffic live --iface "Wi-Fi" --bpf "tcp port 80 or udp" 
 | `DEFAULT_BPF` | `tcp or udp` | фильтр для live-захвата |
 | `LIVE_TICK` | 10 с | период проверки таймаутов при простое |
 
-## Тесты
+## Тесты и покрытие
+
+`pytest` и `pytest-cov` объявлены в dev-группе `pyproject.toml` и устанавливаются вместе с проектом:
 
 ```bash
-poetry add --group dev pytest
+poetry install
 poetry run pytest
 ```
 
-Тесты не требуют pcap-файлов и модели: пакеты создаются вручную через scapy, проверяются группировка сессий и расчёт признаков.
+Конфигурация pytest находится в `[tool.pytest.ini_options]`: `testpaths = ["tests"]` и `pythonpath = ["src"]`, поэтому тесты работают и без отдельной установки пакета в окружение.
+
+Текущее состояние: **75 тестов, 100% покрытия строк и веток**.
+
+### Отчёт покрытия
+
+```bash
+# в терминал, с непокрытыми строками
+poetry run pytest --cov=ai_traffic --cov-report=term-missing
+
+# HTML- и XML-отчёты
+poetry run pytest --cov=ai_traffic --cov-report=html --cov-report=xml
+```
+
+- `htmlcov/index.html` — интерактивный HTML-отчёт;
+- `coverage.xml` — машиночитаемый отчёт;
+- `.coverage` — сырые данные coverage.
+
+Параметры заданы в `[tool.coverage.run]` и `[tool.coverage.report]`: учитываются ветки, в отчёте видны пропущенные строки.
+
+### Что проверяют тесты
+
+| Файл | Что покрывает |
+|---|---|
+| `tests/test_packets.py` | длины заголовков и payload для TCP/UDP/ICMP, IAT, `safe_div` |
+| `tests/test_grouping.py` | склейку направлений, таймауты, лимит пакетов, тики live-режима |
+| `tests/test_feature.py` | расчёт признаков, bulk, subflow, active/idle, UDP, граничные случаи |
+| `tests/test_detector.py` | загрузку артефактов, медианы, `prepare`, `predict` |
+| `tests/test_pipeline.py` | передачу потока в `flow_features` и результата в `detector.predict` |
+| `tests/test_output.py` | формат алертов, запись CSV, порядок колонок |
+| `tests/test_readers.py` | `PcapReader` и `LiveReader`: старт, таймауты, ошибки, очередь |
+| `tests/test_main.py` | CLI: разбор аргументов, `offline`/`live`, вывод и запись CSV |
+
+Тесты не требуют реальных pcap-файлов и модели: пакеты создаются через scapy, `Detector` проверяется на фейковой модели, pcap-фикстура пишется через `wrpcap`.
 
 ## Структура проекта
 
 ```
 AI_Traffic/
-├── pyproject.toml          # зависимости и сборка (Poetry)
+├── pyproject.toml          # зависимости, dev-группа, конфиг pytest/coverage
 ├── poetry.lock
+├── README.md
+├── REFACTORING_CHECKLIST.md
 ├── src/ai_traffic/
 │   ├── __main__.py         # CLI: offline / live
 │   ├── config.py           # пути к артефактам и таймауты
@@ -139,13 +184,21 @@ AI_Traffic/
 │   ├── pipeline.py         # поток → признаки → предсказание
 │   ├── detector.py         # загрузка model/encoder/medians, predict
 │   └── output.py           # консольные алерты и CSV-писатель
-├── tests/                  # pytest: признаки и группировка
+├── tests/
+│   ├── test_packets.py
+│   ├── test_grouping.py
+│   ├── test_feature.py
+│   ├── test_detector.py
+│   ├── test_pipeline.py
+│   ├── test_output.py
+│   ├── test_readers.py
+│   └── test_main.py
 └── data/                   # датасеты, модель, результаты (в .gitignore)
 ```
 
 ## Что не хранится в репозитории
 
-`.gitignore` исключает `*.pcap`, `*.csv`, `data/*.pkl`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.idea/`, `*.prof`. Датасеты и модель распространяются отдельно (Releases или Git LFS). Если нужна версионность модели через LFS:
+`.gitignore` исключает `*.pcap`, `*.csv`, `data/*.pkl`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.coverage*`, `coverage.xml`, `htmlcov/`, `.idea/`, `*.prof`. Датасеты и модель распространяются отдельно (Releases или Git LFS). Если нужна версионность модели через LFS:
 
 ```bash
 git lfs install
@@ -160,6 +213,9 @@ git add .gitattributes data/model.pkl data/encoder.pkl
 - Направление потока определяется по первому пакету сессии: он считается forward.
 - Признаки считаются на момент закрытия сессии — вердикт по потоку выдаётся не мгновенно, а после таймаута простоя/лимита пакетов.
 - `medians.pkl` опционален; без него NaN и inf заменяются нулями, что может снизить точность.
+- Текущая модель использует 76 из 78 рассчитанных признаков; `Flow Bytes/s` и `Flow Packets/s` в неё не входят.
+- В `calc_bulk` значение `0` используется как признак «серия не начата», поэтому пакет с меткой времени ровно `0.0` не открывает bulk-серию.
+- При переполнении внутренней очереди live-режима новые пакеты отбрасываются, чтобы не блокировать сниффер.
 - Для live-режима нужны права на захват трафика.
 
 ## Лицензия
