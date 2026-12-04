@@ -10,19 +10,35 @@ from ai_traffic.detector import Detector, Prediction
 
 
 class FakeModel:
+    """Повторяет форму реального артефакта: 15 one-hot выходов."""
+
     def __init__(self, feature_names):
         self.feature_names_in_ = np.array(feature_names)
+        self.params = {}
+        self.batch_sizes = []
+
+    def set_params(self, **params):
+        self.params.update(params)
+        return self
 
     def predict(self, frame):
-        return np.array([0])
+        self.batch_sizes.append(len(frame))
+        first = frame[self.feature_names_in_[0]].to_numpy(dtype=float)
+        encoded = np.zeros((len(frame), 15), dtype=int)
+        encoded[np.arange(len(frame)), first.astype(int) % 15] = 1
+        return encoded
 
     def predict_proba(self, frame):
-        return np.array([[0.2, 0.8]])
+        self.batch_sizes.append(len(frame))
+        first = frame[self.feature_names_in_[0]].to_numpy(dtype=float)
+        confidence = 0.5 + (first % 10) / 20.0
+        return [np.column_stack([1 - confidence, confidence]) for _ in range(15)]
 
 
 class FakeEncoder:
     def inverse_transform(self, values):
-        return np.array([[" DDoS "]])
+        values = np.asarray(values)
+        return np.array([[f"class_{int(np.argmax(row))}"] for row in values])
 
 
 def make_detector(feature_names, medians=None):
@@ -59,6 +75,7 @@ def test_init_loads_artifacts(monkeypatch, tmp_path):
 
     assert detector.feature_names == ["a", "b"]
     assert detector._model is model
+    assert model.params == {"rf__n_jobs": 1}
     assert detector._encoder is encoder
     assert detector._medians is medians
 
@@ -127,4 +144,53 @@ def test_predict_returns_label_and_confidence():
 
     prediction = detector.predict({"a": 1, "b": 2})
 
-    assert prediction == Prediction(label="DDoS", confidence=0.8)
+    assert prediction == Prediction(label="class_1", confidence=0.55)
+
+
+def test_predict_many_matches_predict_per_row():
+    detector = make_detector(["a", "b"], medians=None)
+    rows = [
+        {"a": 1, "b": 0},
+        {"a": 3, "b": 1},
+        {"a": 7, "b": 2},
+    ]
+
+    batch = detector.predict_many(rows)
+
+    assert batch == [detector.predict(row) for row in rows]
+    assert detector._model.batch_sizes[:2] == [3, 3]
+
+
+def test_predict_many_empty_returns_empty_list():
+    detector = make_detector(["a"], medians=None)
+
+    assert detector.predict_many([]) == []
+    assert detector._model.batch_sizes == []
+
+
+def test_predict_many_accepts_single_probability_output():
+    detector = make_detector(["a", "b"], medians=None)
+    detector._model.predict_proba = lambda frame: np.tile(
+        [0.2, 0.8], (len(frame), 1)
+    )
+
+    predictions = detector.predict_many([{"a": 1}, {"a": 2}])
+
+    assert [prediction.confidence for prediction in predictions] == [0.8, 0.8]
+
+
+def test_predict_many_confidence_uses_first_output():
+    detector = make_detector(["a"], medians=None)
+
+    class ConflictingModel(FakeModel):
+        def predict_proba(self, frame):
+            size = len(frame)
+            first = np.tile([0.2, 0.8], (size, 1))
+            other = np.tile([0.9, 0.1], (size, 1))
+            return [first] + [other] * 14
+
+    detector._model = ConflictingModel(["a"])
+
+    predictions = detector.predict_many([{"a": 1}])
+
+    assert predictions[0].confidence == 0.8

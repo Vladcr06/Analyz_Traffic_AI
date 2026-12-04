@@ -74,7 +74,8 @@ def test_group_packets_flushes_idle_sessions():
 def test_group_packets_flushes_on_tick(monkeypatch):
     monkeypatch.setattr("ai_traffic.grouping.time.time", lambda: 100.0)
     groups = list(group_packets([make_packet("s1", 0.0), None], idle_timeout=4))
-    assert [key for key, _ in groups] == [SESSIONS["s1"]]
+    assert groups[0][0] == SESSIONS["s1"]
+    assert groups[1] is None
 
 
 def test_group_packets_flushes_long_lived_sessions(monkeypatch):

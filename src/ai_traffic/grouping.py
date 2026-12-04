@@ -21,10 +21,11 @@ def _canonical_key(
 def group_packets(
     packets: Iterable[Packet | None],
     idle_timeout: float = config.SESSION_IDLE_TIMEOUT,
-) -> Iterator[tuple[FlowKey, list[Packet]]]:
+) -> Iterator[tuple[FlowKey, list[Packet]] | None]:
     """Склеивает пакеты в сессии.
 
-    ``None`` — «тик» LiveReader: проверяем таймауты и идём дальше.
+    ``None`` — «тик» LiveReader: проверяем таймауты и пробрасываем тик дальше,
+    чтобы конвейер мог сбросить накопленную пачку.
     """
     flows: dict[FlowKey, tuple[FlowKey, list[Packet]]] = {}
 
@@ -40,6 +41,7 @@ def group_packets(
                 yield key, pkts
 
         if pkt is None:
+            yield None
             continue
 
         if IP in pkt and (TCP in pkt or UDP in pkt):

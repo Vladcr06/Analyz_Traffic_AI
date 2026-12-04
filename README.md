@@ -25,6 +25,8 @@ pcap / сетевой интерфейс
 
 Сессия закрывается по простою (`SESSION_IDLE_TIMEOUT`), по длительности (`MAX_SESSION_TIMEOUT`) или по числу пакетов (`MAX_SESSION_PACKETS`).
 
+Потоки передаются в модель пачками до `BATCH_SIZE` строк: один вызов модели на пачку вместо вызова на каждый поток. В live-режиме неполная пачка выдаётся, не дожидаясь заполнения, — по истечении `FLUSH_INTERVAL` с последней выдачи или по тику простоя `LIVE_TICK`. В офлайн-режиме пачка сбрасывается по размеру, а остаток — в конце разбора.
+
 `features.py` рассчитывает 78 признаков, а `Detector.prepare` оставляет 76 колонок в порядке `model.feature_names_in_`. Признаки `Flow Bytes/s` и `Flow Packets/s` сейчас рассчитываются, но в модель не входят.
 
 ## Требования
@@ -121,6 +123,8 @@ poetry run python -m ai_traffic live --iface "Wi-Fi" --bpf "tcp port 80 or udp" 
 | `MAX_SESSION_PACKETS` | 100 | максимальное число пакетов в сессии |
 | `DEFAULT_BPF` | `tcp or udp` | фильтр для live-захвата |
 | `LIVE_TICK` | 10 с | период проверки таймаутов при простое |
+| `BATCH_SIZE` | 256 | размер пачки потоков для одного вызова модели |
+| `FLUSH_INTERVAL` | 5 с | максимальное ожидание неполной пачки в live |
 
 ## Тесты и покрытие
 
@@ -133,7 +137,7 @@ poetry run pytest
 
 Конфигурация pytest находится в `[tool.pytest.ini_options]`: `testpaths = ["tests"]` и `pythonpath = ["src"]`, поэтому тесты работают и без отдельной установки пакета в окружение.
 
-Текущее состояние: **75 тестов, 100% покрытия строк и веток**.
+Текущее состояние: **85 тестов, 100% покрытия строк и веток**.
 
 ### Отчёт покрытия
 
@@ -158,8 +162,8 @@ poetry run pytest --cov=ai_traffic --cov-report=html --cov-report=xml
 | `tests/test_packets.py` | длины заголовков и payload для TCP/UDP/ICMP, IAT, `safe_div` |
 | `tests/test_grouping.py` | склейку направлений, таймауты, лимит пакетов, тики live-режима |
 | `tests/test_feature.py` | расчёт признаков, bulk, subflow, active/idle, UDP, граничные случаи |
-| `tests/test_detector.py` | загрузку артефактов, медианы, `prepare`, `predict` |
-| `tests/test_pipeline.py` | передачу потока в `flow_features` и результата в `detector.predict` |
+| `tests/test_detector.py` | загрузку артефактов, медианы, `prepare`/`prepare_many`, `predict`/`predict_many` |
+| `tests/test_pipeline.py` | пакетную обработку, сброс пачки по размеру/времени/тику и порядок результатов |
 | `tests/test_output.py` | формат алертов, запись CSV, порядок колонок |
 | `tests/test_readers.py` | `PcapReader` и `LiveReader`: старт, таймауты, ошибки, очередь |
 | `tests/test_main.py` | CLI: разбор аргументов, `offline`/`live`, вывод и запись CSV |

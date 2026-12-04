@@ -1,7 +1,7 @@
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 import joblib
 import numpy as np
@@ -24,6 +24,7 @@ class Detector:
         medians_path: str | Path | None = config.MEDIANS_PATH,
     ):
         self._model = joblib.load(model_path)
+        self._model.set_params(rf__n_jobs=1)
         self._encoder = joblib.load(encoder_path)
         self.feature_names = list(self._model.feature_names_in_)
         self._medians = self._load_medians(medians_path)
@@ -41,9 +42,9 @@ class Detector:
             return None
         return joblib.load(path)
 
-    def prepare(self, row: Mapping[str, object]) -> pd.DataFrame:
+    def prepare_many(self, rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
         """Оставляет только колонки модели, в её порядке, без inf/NaN."""
-        frame = pd.DataFrame([dict(row)])
+        frame = pd.DataFrame([dict(row) for row in rows])
         frame.columns = [str(column).strip() for column in frame.columns]
 
         for name in self.feature_names:
@@ -59,9 +60,37 @@ class Detector:
         medians = self._medians.reindex(self.feature_names).fillna(0)
         return frame.fillna(medians)
 
-    def predict(self, row: Mapping[str, object]) -> Prediction:
-        frame = self.prepare(row)
+    def prepare(self, row: Mapping[str, object]) -> pd.DataFrame:
+        return self.prepare_many([row])
+
+    def predict_many(self, rows: Sequence[Mapping[str, object]]) -> list[Prediction]:
+        rows = list(rows)
+        if not rows:
+            return []
+
+        frame = self.prepare_many(rows)
         encoded = self._model.predict(frame)
-        probabilities = self._model.predict_proba(frame)
-        label = str(self._encoder.inverse_transform(encoded)[0][0]).strip()
-        return Prediction(label=label, confidence=float(np.max(probabilities[0])))
+        probabilities = _first_output(self._model.predict_proba(frame))
+        labels = self._encoder.inverse_transform(encoded)
+        return [
+            Prediction(
+                label=str(labels[index][0]).strip(),
+                confidence=float(np.max(probabilities[index])),
+            )
+            for index in range(len(rows))
+        ]
+
+    def predict(self, row: Mapping[str, object]) -> Prediction:
+        return self.predict_many([row])[0]
+
+
+def _first_output(probabilities) -> np.ndarray:
+    """Приводит выход predict_proba к матрице ``(n, n_classes)``.
+
+    Multi-output лес возвращает список массивов (по одному на выход), модель
+    с одиночным выходом — один массив. Уверенность всегда считается по первому
+    выходу, как в прежней реализации.
+    """
+    if isinstance(probabilities, (list, tuple)):
+        return np.asarray(probabilities[0])
+    return np.asarray(probabilities)
