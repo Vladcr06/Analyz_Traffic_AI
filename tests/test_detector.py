@@ -41,6 +41,16 @@ class FakeEncoder:
         return np.array([[f"class_{int(np.argmax(row))}"] for row in values])
 
 
+class FlatEncoder:
+    """Эмуляция LabelEncoder: метки возвращаются плоским массивом."""
+
+    def inverse_transform(self, values):
+        values = np.asarray(values)
+        if values.ndim == 2:
+            values = np.argmax(values, axis=1)
+        return np.array([f"class_{int(value)}" for value in values])
+
+
 def make_detector(feature_names, medians=None):
     detector = Detector.__new__(Detector)
     detector._model = FakeModel(feature_names)
@@ -170,16 +180,21 @@ def test_predict_many_empty_returns_empty_list():
 
 def test_predict_many_accepts_single_probability_output():
     detector = make_detector(["a", "b"], medians=None)
+    detector._model.predict = lambda frame: np.ones(len(frame), dtype=int)
     detector._model.predict_proba = lambda frame: np.tile(
         [0.2, 0.8], (len(frame), 1)
     )
+    detector._encoder = FlatEncoder()
 
     predictions = detector.predict_many([{"a": 1}, {"a": 2}])
 
-    assert [prediction.confidence for prediction in predictions] == [0.8, 0.8]
+    assert [(item.label, item.confidence) for item in predictions] == [
+        ("class_1", 0.8),
+        ("class_1", 0.8),
+    ]
 
 
-def test_predict_many_confidence_uses_first_output():
+def test_predict_many_confidence_uses_predicted_output():
     detector = make_detector(["a"], medians=None)
 
     class ConflictingModel(FakeModel):
@@ -193,4 +208,90 @@ def test_predict_many_confidence_uses_first_output():
 
     predictions = detector.predict_many([{"a": 1}])
 
-    assert predictions[0].confidence == 0.8
+    # a=1 -> предсказан выход 1; вероятность именно класса 1 равна 0.1,
+    # а не 0.8/0.9 из первого выхода.
+    assert predictions[0].label == "class_1"
+    assert predictions[0].confidence == 0.1
+
+
+def test_predict_many_confidence_is_not_max_of_output():
+    detector = make_detector(["a"], medians=None)
+
+    class LowProbabilityModel(FakeModel):
+        def predict_proba(self, frame):
+            size = len(frame)
+            outputs = [np.tile([0.1, 0.9], (size, 1)) for _ in range(15)]
+            outputs[3] = np.tile([0.95, 0.05], (size, 1))
+            return outputs
+
+    detector._model = LowProbabilityModel(["a"])
+
+    prediction = detector.predict({"a": 3})
+
+    assert prediction.label == "class_3"
+    assert prediction.confidence == 0.05
+
+
+def test_predict_many_supports_flat_label_encoder():
+    detector = make_detector(["a"], medians=None)
+    detector._encoder = FlatEncoder()
+
+    assert detector.predict({"a": 3}).label == "class_3"
+
+
+def test_predict_many_rejects_bad_encoder_shape():
+    detector = make_detector(["a"], medians=None)
+
+    class BadEncoder:
+        def inverse_transform(self, values):
+            return np.zeros((1, 2), dtype=object)
+
+    detector._encoder = BadEncoder()
+
+    with pytest.raises(ValueError, match="encoder вернул форму"):
+        detector.predict_many([{"a": 1}, {"a": 2}])
+
+
+def test_predict_many_rejects_predict_length_mismatch():
+    detector = make_detector(["a"], medians=None)
+    detector._model.predict = lambda frame: np.array([[0, 1] + [0] * 13])
+    detector._model.predict_proba = lambda frame: [
+        np.tile([0.2, 0.8], (1, 1))
+    ] * 15
+
+    class TwoLabelsEncoder:
+        def inverse_transform(self, values):
+            return np.array([["class_0"], ["class_1"]])
+
+    detector._encoder = TwoLabelsEncoder()
+
+    with pytest.raises(ValueError, match="predict вернул 1 строк"):
+        detector.predict_many([{"a": 1}, {"a": 2}])
+
+
+def test_predict_many_rejects_3d_predict():
+    detector = make_detector(["a"], medians=None)
+    detector._model.predict = lambda frame: np.zeros((len(frame), 2, 2))
+
+    with pytest.raises(ValueError, match="неожиданная форма predict"):
+        detector.predict_many([{"a": 1}])
+
+
+def test_predict_many_rejects_multioutput_proba_for_single_output():
+    detector = make_detector(["a"], medians=None)
+    detector._model.predict = lambda frame: np.ones(len(frame), dtype=int)
+    detector._model.predict_proba = lambda frame: [
+        np.tile([0.2, 0.8], (len(frame), 1))
+    ]
+
+    with pytest.raises(ValueError, match="multi-output"):
+        detector.predict_many([{"a": 1}])
+
+
+def test_predict_many_rejects_bad_proba_shape():
+    detector = make_detector(["a"], medians=None)
+    detector._model.predict = lambda frame: np.ones(len(frame), dtype=int)
+    detector._model.predict_proba = lambda frame: np.zeros((len(frame), 2, 2))
+
+    with pytest.raises(ValueError, match="predict_proba вернул форму"):
+        detector.predict_many([{"a": 1}])

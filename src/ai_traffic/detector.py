@@ -64,18 +64,25 @@ class Detector:
         return self.prepare_many([row])
 
     def predict_many(self, rows: Sequence[Mapping[str, object]]) -> list[Prediction]:
+        """Возвращает метку и уверенность именно в этой метке.
+
+        Модель — multi-output классификатор: ``predict`` даёт one-hot матрицу
+        ``(n, n_outputs)``, а ``predict_proba`` — список массивов ``(n, 2)``.
+        Уверенность берётся из выхода, соответствующего предсказанному классу.
+        """
         rows = list(rows)
         if not rows:
             return []
 
         frame = self.prepare_many(rows)
-        encoded = self._model.predict(frame)
-        probabilities = _first_output(self._model.predict_proba(frame))
-        labels = self._encoder.inverse_transform(encoded)
+        encoded = np.asarray(self._model.predict(frame))
+        probabilities = self._model.predict_proba(frame)
+        labels = _flat_labels(self._encoder.inverse_transform(encoded), len(rows))
+        confidences = _predicted_confidences(encoded, probabilities, len(rows))
         return [
             Prediction(
-                label=str(labels[index][0]).strip(),
-                confidence=float(np.max(probabilities[index])),
+                label=str(labels[index]).strip(),
+                confidence=float(confidences[index]),
             )
             for index in range(len(rows))
         ]
@@ -84,13 +91,55 @@ class Detector:
         return self.predict_many([row])[0]
 
 
-def _first_output(probabilities) -> np.ndarray:
-    """Приводит выход predict_proba к матрице ``(n, n_classes)``.
+def _flat_labels(labels, count: int) -> list[object]:
+    """Приводит выход ``inverse_transform`` к плоскому списку меток.
 
-    Multi-output лес возвращает список массивов (по одному на выход), модель
-    с одиночным выходом — один массив. Уверенность всегда считается по первому
-    выходу, как в прежней реализации.
+    ``LabelEncoder`` возвращает массив ``(n,)``, ``OneHotEncoder`` — ``(n, 1)``.
     """
+    values = np.asarray(labels)
+    if values.ndim == 2 and values.shape[1] == 1:
+        values = values[:, 0]
+    if values.ndim != 1 or len(values) != count:
+        raise ValueError(
+            f"encoder вернул форму {np.asarray(labels).shape}, "
+            f"ожидалось ({count},) или ({count}, 1)"
+        )
+    return list(values)
+
+
+def _predicted_confidences(encoded: np.ndarray, probabilities, count: int) -> np.ndarray:
+    """Вероятность класса, который выбрала модель, для каждой строки.
+
+    Для multi-output модели ``encoded`` — one-hot ``(n, n_outputs)``, а
+    ``probabilities`` — список массивов по одному на выход. Для single-output
+    модели ``encoded`` — индексы классов ``(n,)``, ``probabilities`` — матрица
+    ``(n, n_classes)``.
+    """
+    if encoded.ndim == 1:
+        predicted = encoded.astype(int)
+    elif encoded.ndim == 2:
+        predicted = np.argmax(encoded, axis=1)
+    else:
+        raise ValueError(f"неожиданная форма predict: {encoded.shape}")
+
+    if len(predicted) != count:
+        raise ValueError(
+            f"predict вернул {len(predicted)} строк вместо {count}"
+        )
+
     if isinstance(probabilities, (list, tuple)):
-        return np.asarray(probabilities[0])
-    return np.asarray(probabilities)
+        if encoded.ndim != 2:
+            raise ValueError("multi-output вероятности требуют 2D predict")
+        confidences = np.empty(count, dtype=float)
+        for index, output_index in enumerate(predicted):
+            output = np.asarray(probabilities[output_index])
+            value = output[index]
+            confidences[index] = float(value[1] if np.ndim(value) else value)
+        return confidences
+
+    matrix = np.asarray(probabilities)
+    if matrix.ndim != 2 or matrix.shape[0] != count:
+        raise ValueError(
+            f"predict_proba вернул форму {matrix.shape}, ожидалось ({count}, n_classes)"
+        )
+    return matrix[np.arange(count), predicted]
