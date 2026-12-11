@@ -1,5 +1,6 @@
 import argparse
-# скачать pcap файл Tuesday
+import itertools
+
 from . import config
 from .detector import Detector
 from .grouping import group_packets
@@ -7,6 +8,7 @@ from .output import IDENTIFIER_COLUMNS, FlowCsvWriter, format_alert
 from .pipeline import detect_flows
 from .readers import LiveReader, read_pcap
 
+PREVIEW_LIMIT = 7
 
 
 def _add_artifact_args(parser: argparse.ArgumentParser) -> None:
@@ -58,11 +60,9 @@ def _run_offline(args: argparse.Namespace) -> int:
     results = detect_flows(flows, detector, activity_timeout=args.activity_timeout)
 
     if args.out is None:
-        for index, (_, prediction) in enumerate(results):
-            print('a')
+        preview = itertools.islice(results, PREVIEW_LIMIT)
+        for index, (_, prediction) in enumerate(preview):
             _emit(index, prediction, show_all=args.all)
-            if index > 5:
-                break
         return 0
 
     columns = IDENTIFIER_COLUMNS + detector.feature_names

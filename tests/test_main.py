@@ -1,5 +1,5 @@
 import ai_traffic.__main__ as main_module
-from ai_traffic.__main__ import _emit, build_parser, main
+from ai_traffic.__main__ import PREVIEW_LIMIT, _emit, build_parser, main
 from ai_traffic.detector import Prediction
 
 
@@ -114,8 +114,7 @@ def test_run_offline_without_out(monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert code == 0
-    assert "Поток 1: DDoS" in out
-    assert "Поток 0: BENIGN" not in out
+    assert out.splitlines() == ["Поток 1: DDoS (уверенность: 80.00%)"]
 
 
 def test_run_offline_without_out_limits_preview(monkeypatch, capsys):
@@ -129,8 +128,10 @@ def test_run_offline_without_out_limits_preview(monkeypatch, capsys):
 
     code = main(["offline", "x.pcap"])
 
+    lines = capsys.readouterr().out.splitlines()
     assert code == 0
-    assert capsys.readouterr().out.count("Поток") == 7
+    assert len(lines) == PREVIEW_LIMIT
+    assert all(line.startswith("Поток ") for line in lines)
 
 
 def test_run_offline_with_out(monkeypatch, tmp_path):
