@@ -120,7 +120,7 @@ poetry run python -m ai_traffic live --iface "Wi-Fi" --bpf "tcp port 80 or udp" 
 | `SESSION_IDLE_TIMEOUT` | 60 с | простой, после которого поток закрывается |
 | `ACTIVITY_TIMEOUT` | 5 000 000 мкс | порог active/idle при расчёте признаков |
 | `MAX_SESSION_TIMEOUT` | 120 с | максимальная длительность сессии |
-| `MAX_SESSION_PACKETS` | 100 | максимальное число пакетов в сессии |
+| `MAX_SESSION_PACKETS` | 10 000 | максимальное число пакетов в сессии |
 | `DEFAULT_BPF` | `tcp or udp` | фильтр для live-захвата |
 | `LIVE_TICK` | 10 с | период проверки таймаутов при простое |
 | `BATCH_SIZE` | 256 | размер пачки потоков для одного вызова модели |
